@@ -47,8 +47,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(health_result["bucket"], "teste")
         self.assertEqual(settings.INFLUX_NODE_TAG, "node")
         self.assertEqual(settings.INFLUX_NODE_IDS, ("1", "2", "3", "4", "5", "6"))
-        self.assertEqual(settings.INTERVALO_SEGUNDOS, 150)
-        self.assertEqual(settings.JANELA_CONSULTA_SEGUNDOS, 150)
+        self.assertEqual(settings.INTERVALO_SEGUNDOS, 120)
+        self.assertEqual(settings.JANELA_CONSULTA_SEGUNDOS, 300)
         self.assertEqual(calculation["centroid_percent"], 0.0)
         self.assertFalse(calculation["salvo_no_influx"])
 
@@ -58,7 +58,16 @@ class ApiTests(unittest.TestCase):
                 processar_ultimo_do_influx()
 
         self.assertEqual(error.exception.status_code, 404)
-        self.assertIn("mais de uma hora", error.exception.detail)
+        self.assertIn("menos de cinco minutos", error.exception.detail)
+
+    def test_recent_endpoint_does_not_apply_afternoon_boost(self):
+        with patch(
+            "api.app.processar_media_temperaturas_recentes",
+            return_value={"centroid_percent": 50.0},
+        ) as process:
+            processar_ultimo_do_influx()
+
+        process.assert_called_once_with(aplicar_reforco_tarde=False)
 
     def test_recent_endpoint_reports_mqtt_publish_failure(self):
         with patch(
@@ -91,6 +100,52 @@ class FuzzyControllerTests(unittest.TestCase):
         level_at_28 = temperature_centroid(28.0).centroid
 
         self.assertGreater(level_at_28, level_at_25)
+
+    def test_afternoon_boost_applies_from_13_through_17_only(self):
+        baseline = 46.88
+
+        self.assertEqual(controller._aplicar_reforco_tarde(baseline, 12), baseline)
+        self.assertEqual(controller._aplicar_reforco_tarde(baseline, 13), 56.88)
+        self.assertEqual(controller._aplicar_reforco_tarde(baseline, 17), 56.88)
+        self.assertEqual(controller._aplicar_reforco_tarde(baseline, 18), baseline)
+
+    def test_afternoon_boost_never_exceeds_100_percent(self):
+        self.assertEqual(controller._aplicar_reforco_tarde(96.0, 15), 100.0)
+
+    def test_periodic_processing_persists_and_publishes_afternoon_boost(self):
+        sample_time = datetime.now(timezone.utc) - timedelta(seconds=30)
+        baseline = controller.calcular_centroide_fuzzy(24.0)
+        with (
+            patch.object(
+                controller,
+                "ler_ultimas_temperaturas_validas",
+                return_value=[
+                    influxdb.LeituraSensor("3", 24.0, sample_time, fallback=True)
+                ],
+            ),
+            patch.object(controller, "ler_ultimas_umidades_validas", return_value=[]),
+            patch.object(controller, "salvar_centroide") as save,
+            patch.object(controller, "publicar_centroide") as publish,
+            patch.object(controller, "datetime") as mock_datetime,
+            redirect_stdout(StringIO()),
+        ):
+            mock_datetime.now.side_effect = [
+                datetime.now(timezone.utc),
+                datetime.now(controller.QUIXERAMOBIM_TIMEZONE).replace(hour=15),
+            ]
+            result = controller.processar_media_temperaturas_recentes(
+                aplicar_reforco_tarde=True,
+            )
+
+        self.assertEqual(
+            result["centroid_percent"],
+            min(100.0, baseline + settings.AFTERNOON_COOLING_BOOST_PERCENT_POINTS),
+        )
+        save.assert_called_once_with(24.0, result["centroid_percent"])
+        publish.assert_called_once_with(
+            result["centroid_percent"],
+            ts_ms=int(sample_time.timestamp() * 1000),
+        )
 
 
 class InfluxInputTests(unittest.TestCase):
@@ -156,7 +211,7 @@ class InfluxInputTests(unittest.TestCase):
         )
         query_text = query.call_args.args[0]
         self.assertIn('from(bucket: "wsn")', query_text)
-        self.assertIn("range(start: -150s)", query_text)
+        self.assertIn("range(start: -300s)", query_text)
         self.assertIn('r["_measurement"] == "sensores"', query_text)
         self.assertIn('r["_field"] == "temp"', query_text)
         self.assertIn('group(columns: ["node", "topic"])', query_text)
@@ -165,9 +220,8 @@ class InfluxInputTests(unittest.TestCase):
         self.assertIn("wrong/topic", output.getvalue())
         self.assertIn("value=20.0", output.getvalue())
 
-    def test_falls_back_to_history_only_for_nodes_without_recent_temperature(self):
+    def test_does_not_fall_back_to_old_history_for_nodes_without_recent_temperature(self):
         recent_time = datetime.now(timezone.utc) - timedelta(seconds=30)
-        old_time = recent_time - timedelta(days=2)
         recent_table = SimpleNamespace(
             records=[
                 SimpleNamespace(
@@ -180,24 +234,11 @@ class InfluxInputTests(unittest.TestCase):
                 )
             ]
         )
-        history_table = SimpleNamespace(
-            records=[
-                SimpleNamespace(
-                    values={
-                        "node": "4",
-                        "topic": "wsn/central/sensores",
-                        "_value": 29.0,
-                        "_time": old_time,
-                    }
-                )
-            ]
-        )
-
         with (
             patch.object(
                 influxdb.query_api,
                 "query",
-                side_effect=[[recent_table], [history_table]],
+                return_value=[recent_table],
             ) as query,
             redirect_stdout(StringIO()),
         ):
@@ -205,54 +246,27 @@ class InfluxInputTests(unittest.TestCase):
 
         self.assertEqual(
             [(sample.node_id, sample.valor) for sample in samples],
-            [("3", 23.0), ("4", 29.0)],
+            [("3", 23.0)],
         )
         self.assertFalse(samples[0].fallback)
-        self.assertTrue(samples[1].fallback)
-        self.assertEqual(samples[1].timestamp, old_time)
-        self.assertIn("range(start: -150s)", query.call_args_list[0].args[0])
-        history_query = query.call_args_list[1].args[0]
-        self.assertIn("range(start: 1970-01-01T00:00:00Z)", history_query)
-        self.assertIn('r["node"] == "4"', history_query)
+        self.assertEqual(query.call_count, 1)
+        self.assertIn("range(start: -300s)", query.call_args.args[0])
 
-    def test_reads_latest_stored_temperatures_when_recent_window_is_empty(self):
-        old_time = datetime.now(timezone.utc) - timedelta(days=1)
+    def test_returns_no_temperature_when_recent_window_is_empty(self):
         empty_table = SimpleNamespace(records=[])
-        history_table = SimpleNamespace(
-            records=[
-                SimpleNamespace(
-                    values={
-                        "node": node_id,
-                        "topic": "wsn/central/sensores",
-                        "_value": value,
-                        "_time": old_time,
-                    }
-                )
-                for node_id, value in (("3", 24.0), ("4", 28.0))
-            ]
-        )
-
         with (
             patch.object(
                 influxdb.query_api,
                 "query",
-                side_effect=[[empty_table], [history_table]],
+                return_value=[empty_table],
             ) as query,
             redirect_stdout(StringIO()),
         ):
             samples = influxdb.ler_ultimas_temperaturas_validas()
 
-        self.assertEqual(
-            [(sample.node_id, sample.valor) for sample in samples],
-            [("3", 24.0), ("4", 28.0)],
-        )
-        self.assertTrue(all(sample.fallback for sample in samples))
-        self.assertTrue(
-            all(
-                "range(start: 1970-01-01T00:00:00Z)" in call.args[0]
-                for call in query.call_args_list[1:]
-            )
-        )
+        self.assertEqual(samples, [])
+        self.assertEqual(query.call_count, 1)
+        self.assertIn("range(start: -300s)", query.call_args.args[0])
 
     def test_reads_recent_humidity_for_all_six_nodes(self):
         sample_time = datetime.now(timezone.utc)
@@ -291,7 +305,7 @@ class InfluxInputTests(unittest.TestCase):
                 controller,
                 "ler_ultimas_temperaturas_validas",
                 return_value=[
-                    influxdb.LeituraSensor("3", 22.0, sample_time, fallback=True)
+                    influxdb.LeituraSensor("3", 22.0, sample_time)
                 ],
             ),
             patch.object(controller, "ler_ultimas_umidades_validas", return_value=[]),
@@ -303,7 +317,7 @@ class InfluxInputTests(unittest.TestCase):
 
         self.assertEqual(result["temperatura_c"], 22.0)
         self.assertEqual(result["nos_validos"], 1)
-        self.assertTrue(result["usou_fallback"])
+        self.assertFalse(result["usou_fallback"])
         save.assert_called_once_with(22.0, result["centroid_percent"])
         publish.assert_called_once_with(
             result["centroid_percent"],
@@ -391,8 +405,8 @@ class InfluxInputTests(unittest.TestCase):
             ts_ms=int(first_node_time.timestamp() * 1000),
         )
 
-    def test_skips_centroid_when_all_latest_temperatures_are_over_an_hour_old(self):
-        sample_time = datetime.now(timezone.utc) - timedelta(hours=1, seconds=1)
+    def test_skips_centroid_when_all_temperatures_are_over_five_minutes_old(self):
+        sample_time = datetime.now(timezone.utc) - timedelta(minutes=5, seconds=1)
         readings = [
             influxdb.LeituraSensor(str(node_id), 20.0 + node_id, sample_time)
             for node_id in range(1, 7)
@@ -403,7 +417,6 @@ class InfluxInputTests(unittest.TestCase):
                 "ler_ultimas_temperaturas_validas",
                 return_value=readings,
             ),
-            patch.object(controller, "VERIFICAR_IDADE_AMOSTRAS", True),
             patch.object(controller, "ler_ultimas_umidades_validas") as read_humidity,
             patch.object(controller, "salvar_centroide") as save,
             patch.object(controller, "publicar_centroide") as publish,
@@ -415,17 +428,18 @@ class InfluxInputTests(unittest.TestCase):
         save.assert_not_called()
         publish.assert_not_called()
 
-    def test_processes_old_temperatures_when_age_check_is_disabled(self):
-        sample_time = datetime.now(timezone.utc) - timedelta(hours=1, seconds=1)
+    def test_averages_only_nodes_with_temperatures_under_five_minutes_old(self):
+        recent_time = datetime.now(timezone.utc) - timedelta(seconds=30)
+        old_time = recent_time - timedelta(minutes=6)
         with (
             patch.object(
                 controller,
                 "ler_ultimas_temperaturas_validas",
                 return_value=[
-                    influxdb.LeituraSensor("1", 25.0, sample_time, fallback=True)
+                    influxdb.LeituraSensor("1", 25.0, old_time, fallback=True),
+                    influxdb.LeituraSensor("2", 31.0, recent_time),
                 ],
             ),
-            patch.object(controller, "VERIFICAR_IDADE_AMOSTRAS", False),
             patch.object(controller, "ler_ultimas_umidades_validas", return_value=[]),
             patch.object(controller, "salvar_centroide") as save,
             patch.object(controller, "publicar_centroide") as publish,
@@ -433,9 +447,14 @@ class InfluxInputTests(unittest.TestCase):
         ):
             result = controller.processar_media_temperaturas_recentes()
 
-        self.assertIsNotNone(result)
-        save.assert_called_once()
-        publish.assert_called_once()
+        self.assertEqual(result["temperatura_c"], 31.0)
+        self.assertEqual(result["nos_validos"], 1)
+        self.assertFalse(result["usou_fallback"])
+        save.assert_called_once_with(31.0, result["centroid_percent"])
+        publish.assert_called_once_with(
+            result["centroid_percent"],
+            ts_ms=int(recent_time.timestamp() * 1000),
+        )
 
     def test_mqtt_publisher_uses_authenticated_server_level_payload(self):
         with (

@@ -75,24 +75,12 @@ def salvar_centroide(
 def _ler_ultimos_valores_validos(
     campo: str,
     descricao: str,
-    range_start: str = f"-{JANELA_CONSULTA_SEGUNDOS}s",
-    node_ids: Optional[tuple[str, ...]] = None,
-    fallback: bool = False,
 ) -> list[LeituraSensor]:
-    filtro_nos = ""
-    if node_ids:
-        condicoes_nos = " or ".join(
-            f"r[{json.dumps(INFLUX_NODE_TAG)}] == {json.dumps(node_id)}"
-            for node_id in node_ids
-        )
-        filtro_nos = f'|> filter(fn: (r) => {condicoes_nos})'
-
     query = f"""
     from(bucket: {json.dumps(INFLUX_SOURCE_BUCKET)})
-      |> range(start: {range_start})
+      |> range(start: -{JANELA_CONSULTA_SEGUNDOS}s)
       |> filter(fn: (r) => r["_measurement"] == {json.dumps(INFLUX_SOURCE_MEASUREMENT)})
       |> filter(fn: (r) => r["_field"] == {json.dumps(campo)})
-      {filtro_nos}
       |> group(columns: [{json.dumps(INFLUX_NODE_TAG)}, {json.dumps(INFLUX_TOPIC_TAG)}])
       |> last()
     """
@@ -136,7 +124,6 @@ def _ler_ultimos_valores_validos(
                 node_id=no,
                 valor=valor,
                 timestamp=timestamp,
-                fallback=fallback,
             )
 
     if registros_encontrados == 0:
@@ -145,7 +132,7 @@ def _ler_ultimos_valores_validos(
             f"bucket={INFLUX_SOURCE_BUCKET!r}, "
             f"measurement={INFLUX_SOURCE_MEASUREMENT!r}, "
             f"field={campo!r}, "
-            f"range={range_start}.",
+            f"range=-{JANELA_CONSULTA_SEGUNDOS}s.",
             flush=True,
         )
     print(
@@ -161,42 +148,11 @@ def _ler_ultimos_valores_validos(
 
 
 def ler_ultimas_temperaturas_validas() -> list[LeituraSensor]:
-    """Lê temperaturas recentes e completa os nós ausentes pelo último histórico."""
-    recentes = _ler_ultimos_valores_validos(
+    """Lê somente temperaturas presentes na janela recente configurada."""
+    return _ler_ultimos_valores_validos(
         INFLUX_TEMPERATURE_FIELD,
         "Temperaturas",
     )
-    recentes_por_no = {leitura.node_id: leitura for leitura in recentes}
-    nos_sem_leitura = tuple(
-        node_id for node_id in INFLUX_NODE_IDS if node_id not in recentes_por_no
-    )
-    if nos_sem_leitura:
-        print(
-            "[WSN debug] Sem temperatura na janela de "
-            f"{JANELA_CONSULTA_SEGUNDOS}s para {nos_sem_leitura}; "
-            "buscando a última leitura armazenada.",
-            flush=True,
-        )
-        historicas = _ler_ultimos_valores_validos(
-            INFLUX_TEMPERATURE_FIELD,
-            "Últimas temperaturas armazenadas",
-            range_start="1970-01-01T00:00:00Z",
-            node_ids=nos_sem_leitura,
-            fallback=True,
-        )
-        recentes_por_no.update(
-            {
-                leitura.node_id: leitura
-                for leitura in historicas
-                if leitura.node_id not in recentes_por_no
-            }
-        )
-
-    return [
-        recentes_por_no[node_id]
-        for node_id in INFLUX_NODE_IDS
-        if node_id in recentes_por_no
-    ]
 
 
 def ler_ultimas_umidades_validas() -> list[LeituraSensor]:

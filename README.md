@@ -277,8 +277,14 @@ HTTP 502, sem indicar que o comando foi entregue; a medição já gravada no
 InfluxDB permanece. O ciclo periódico registra a falha e tenta novamente no
 ciclo seguinte.
 
-O controlador fuzzy atual usa somente temperatura. A umidade é consultada para
-depuração, mas ainda não participa das regras fuzzy.
+As regras fuzzy usam somente temperatura. A umidade é consultada para depuração,
+mas ainda não participa delas. No processamento automático, entre 13h e 17h59
+no horário de Quixeramobim (UTC−3), o sistema soma 10 pontos percentuais ao
+centroide calculado, com limite de 100%. O ajuste usa o horário do ciclo atual,
+não o timestamp da leitura, e não altera o endpoint manual
+`/fuzzy/calcular`. Configure outro valor não negativo pela variável
+`AFTERNOON_COOLING_BOOST_PERCENT_POINTS` no `.env`; o padrão é `10`. Use `0`
+para desativar o reforço.
 
 ### Executar a API com Docker
 

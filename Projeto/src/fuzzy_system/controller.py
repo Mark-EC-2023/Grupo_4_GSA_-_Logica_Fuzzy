@@ -10,12 +10,17 @@ from comunicacao.influxdb import (
     salvar_centroide,
 )
 from comunicacao.mqtt import publicar_centroide
-from config.settings import INFLUX_NODE_IDS, VERIFICAR_IDADE_AMOSTRAS
+from config.settings import (
+    AFTERNOON_COOLING_BOOST_PERCENT_POINTS,
+    INFLUX_NODE_IDS,
+    JANELA_CONSULTA_SEGUNDOS,
+)
 from fuzzy_system.fuzzy import temperature_centroid
 
 logger = logging.getLogger(__name__)
 
-IDADE_MAXIMA_AMOSTRA = timedelta(hours=1)
+IDADE_MAXIMA_AMOSTRA = timedelta(seconds=JANELA_CONSULTA_SEGUNDOS)
+QUIXERAMOBIM_TIMEZONE = timezone(timedelta(hours=-3))
 
 
 def calcular_centroide_fuzzy(temperatura: float, amostras: int = 1000) -> float:
@@ -23,28 +28,38 @@ def calcular_centroide_fuzzy(temperatura: float, amostras: int = 1000) -> float:
     return temperature_centroid(temperatura, amostras).centroid
 
 
-def processar_media_temperaturas_recentes() -> Optional[dict[str, float | int | bool]]:
-    """Calcula e publica usando temperaturas recentes ou as últimas disponíveis."""
-    temperaturas = ler_ultimas_temperaturas_validas()
-    if not temperaturas:
-        logger.info(
-            "Nenhuma temperatura armazenada para os nós configurados; nada enviado."
+def _aplicar_reforco_tarde(centroide: float, hora_local: int) -> float:
+    if 13 <= hora_local <= 17:
+        return round(
+            min(100.0, centroide + AFTERNOON_COOLING_BOOST_PERCENT_POINTS),
+            2,
         )
-        return None
+    return centroide
 
-    limite_antiguidade = datetime.now(timezone.utc) - IDADE_MAXIMA_AMOSTRA
-    if VERIFICAR_IDADE_AMOSTRAS and all(
-        (
+
+def processar_media_temperaturas_recentes(
+    *,
+    aplicar_reforco_tarde: bool = False,
+) -> Optional[dict[str, float | int | bool]]:
+    """Calcula e publica usando somente temperaturas recentes."""
+    leituras = ler_ultimas_temperaturas_validas()
+    agora = datetime.now(timezone.utc)
+    temperaturas = [
+        leitura
+        for leitura in leituras
+        if timedelta(0)
+        <= agora
+        - (
             leitura.timestamp
             if leitura.timestamp.tzinfo is not None
             else leitura.timestamp.replace(tzinfo=timezone.utc)
         )
-        < limite_antiguidade
-        for leitura in temperaturas
-    ):
+        < IDADE_MAXIMA_AMOSTRA
+    ]
+    if not temperaturas:
         logger.info(
-            "Todas as últimas temperaturas têm mais de uma hora; "
-            "centroide não calculado nem enviado."
+            "Nenhuma temperatura com menos de cinco minutos para os nós configurados; "
+            "nada enviado."
         )
         return None
 
@@ -67,7 +82,7 @@ def processar_media_temperaturas_recentes() -> Optional[dict[str, float | int | 
     missing_nodes = set(INFLUX_NODE_IDS) - nodes_found
     if missing_nodes:
         logger.warning(
-            "Sem histórico de temperatura para os nós %s; calculando com os nós disponíveis.",
+            "Sem temperatura recente para os nós %s; calculando com os nós disponíveis.",
             ", ".join(sorted(missing_nodes)),
         )
 
@@ -78,7 +93,7 @@ def processar_media_temperaturas_recentes() -> Optional[dict[str, float | int | 
             if leitura.fallback
         ]
         print(
-            "[WSN debug] Reutilizando últimas temperaturas armazenadas: "
+            "[WSN debug] Leituras sinalizadas como fallback: "
             + ", ".join(amostras_fallback),
             flush=True,
         )
@@ -87,6 +102,11 @@ def processar_media_temperaturas_recentes() -> Optional[dict[str, float | int | 
         sum(leitura.valor for leitura in temperaturas) / len(temperaturas)
     )
     centroide = calcular_centroide_fuzzy(temperatura_media)
+    if aplicar_reforco_tarde:
+        centroide = _aplicar_reforco_tarde(
+            centroide,
+            datetime.now(QUIXERAMOBIM_TIMEZONE).hour,
+        )
     timestamp_dados = min(leitura.timestamp for leitura in temperaturas)
     timestamp_dados_ms = int(timestamp_dados.timestamp() * 1000)
     salvar_centroide(temperatura_media, centroide)

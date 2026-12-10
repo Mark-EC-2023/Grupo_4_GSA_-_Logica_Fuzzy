@@ -14,5 +14,6 @@ services:
       INFLUX_TOKEN: "${INFLUX_TOKEN:?Configure INFLUX_TOKEN no arquivo .env}"
       MQTT_HOST: "${MQTT_HOST:?Configure MQTT_HOST no arquivo .env}"
       MQTT_PASS: "${MQTT_PASS:?Configure MQTT_PASS no arquivo .env}"
+      AFTERNOON_COOLING_BOOST_PERCENT_POINTS: "${AFTERNOON_COOLING_BOOST_PERCENT_POINTS:-10}"
     ports:
       - "${API_PORT:-8001}:8000"

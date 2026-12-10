@@ -37,7 +37,10 @@ async def processar_periodicamente() -> None:
     while True:
         await asyncio.sleep(max(0.0, proxima_execucao - loop.time()))
         try:
-            await asyncio.to_thread(processar_media_temperaturas_recentes)
+            await asyncio.to_thread(
+                processar_media_temperaturas_recentes,
+                aplicar_reforco_tarde=True,
+            )
         except (InfluxDBError, HTTPError, OSError, MQTTPublishError):
             logger.exception("Falha no processamento periódico.")
         proxima_execucao += INTERVALO_SEGUNDOS
@@ -86,9 +89,11 @@ def calcular_manual(dados: LeituraManual) -> dict[str, object]:
 
 @app.post("/fuzzy/processar-recente")
 def processar_ultimo_do_influx() -> dict[str, object]:
-    """Calcula o centroide usando as temperaturas recentes ou as últimas disponíveis."""
+    """Calcula o centroide usando somente temperaturas recentes."""
     try:
-        resultado = processar_media_temperaturas_recentes()
+        resultado = processar_media_temperaturas_recentes(
+            aplicar_reforco_tarde=False,
+        )
     except MQTTPublishError as error:
         logger.exception("Centroide calculado, mas falhou a publicação MQTT.")
         raise HTTPException(
@@ -99,8 +104,7 @@ def processar_ultimo_do_influx() -> dict[str, object]:
         raise HTTPException(
             status_code=404,
             detail=(
-                "Não há temperatura recente para processar: "
-                "as amostras estão ausentes ou têm mais de uma hora."
+                "Não há temperatura com menos de cinco minutos para processar."
             ),
         )
 

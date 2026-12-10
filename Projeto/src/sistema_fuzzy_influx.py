@@ -9,11 +9,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fuzzy_system.config import InfluxSettings
-from fuzzy_system.csv_input import CSV_PATH, process_csv
-from fuzzy_system.fuzzy import temperature_centroid
-from fuzzy_system.influx import InfluxRepository
-from fuzzy_system.service import process_history, process_latest
+try:
+    from .fuzzy_system.config import InfluxSettings
+    from .fuzzy_system.csv_input import CSV_PATH, process_csv
+    from .fuzzy_system.fuzzy import temperature_centroid
+    from .fuzzy_system.influx import InfluxRepository
+    from .fuzzy_system.service import process_history, process_latest
+except ImportError:
+    from fuzzy_system.config import InfluxSettings
+    from fuzzy_system.csv_input import CSV_PATH, process_csv
+    from fuzzy_system.fuzzy import temperature_centroid
+    from fuzzy_system.influx import InfluxRepository
+    from fuzzy_system.service import process_history, process_latest
 
 LOGGER = logging.getLogger("sistema_fuzzy_influx")
 
