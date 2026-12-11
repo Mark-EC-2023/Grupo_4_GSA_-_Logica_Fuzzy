@@ -1,11 +1,31 @@
 # Grupo_4_GSA_-_Logica_Fuzzy
-Repositório destinado para a organização das 200 simulações estocásticas LHS e refinamento das funções u(x).
+Repositório do projeto de Análise de Sensibilidade Global (GSA), amostragem
+por Hipercubo Latino (LHS), controle fuzzy e integração com InfluxDB e MQTT.
 
 Relatório Instrumentalização grupo 4
 
 Nome equipe: Juan, Monalisa, Gabriel Braga, Marcos
 
-Assuntos - 
+## Estado atual do projeto
+
+- O script GSA gera 200 cenários, calcula índices SRC/PCC e avalia uma saída
+  térmica aproximada a partir de dados climáticos reais e da simulação-base do
+  EnergyPlus.
+- O controlador de produção usa a temperatura para calcular um centroide de
+  atuação entre 0% e 100%.
+- A API FastAPI, o InfluxDB e o broker MQTT estão integrados.
+- A umidade é coletada e registrada no fluxo de depuração, mas ainda não
+  participa das regras fuzzy.
+- O reforço automático da tarde é opcional e configurável.
+- A validação física com atuador e ensaio em ambiente real permanece pendente.
+
+## Arquitetura implementada
+
+```text
+sensores WSN -> InfluxDB -> API FastAPI -> controlador fuzzy -> InfluxDB/MQTT
+                                      |
+                                      -> histórico e depuração
+```
 
 ## Planejamento
 
@@ -26,19 +46,23 @@ Sensor -> filtragem -> fuzzificação -> regras fuzzy -> agregação -> centroid
 
 ## Desenvolvimento
 
-A simulação-base do EnergyPlus está preservada em
-[`eplusout.sql`](Documentação/grupo2_instrumentacao/SALA_ARC/run/data_point/eplusout.sql).
-O script de análise gera a tabela das 200 simulações LHS em
-[`simulacoes_lhs_200.csv`](Documentação/dados_simulacao/simulacoes_lhs_200.csv),
-com temperatura e umidade:
+A análise GSA atual é implementada em
+[`Projeto/Data/data.py`](Projeto/Data/data.py). Ela utiliza dados EPW reais,
+a simulação-base do EnergyPlus e `scipy.stats.qmc.LatinHypercube` com seis
+variáveis de entrada e semente 42:
 
-- `LHS_Temperatura_C`;
-- `LHS_Umidade_%`.
+- temperatura externa;
+- radiação global;
+- velocidade do vento;
+- umidade relativa;
+- infiltração;
+- carga interna.
 
-As amostras dessa tabela foram geradas com `scipy.stats.qmc.LatinHypercube`,
-com duas variáveis e semente 42, escaladas para os limites físicos obtidos da
-simulação-base. Portanto, elas são adequadas para testar o controlador em
-diversas combinações de temperatura e umidade.
+O modelo gera 200 cenários e calcula os índices SRC/PCC em relação à
+temperatura interna estimada. Os arquivos de entrada externos podem estar
+concentrados em `Documentação/grupo2_instrumentacao/`; o script gera o CSV de
+resultados em `Documentação/dados_simulacao/simulacoes_lhs_200.csv` quando os
+dados necessários estão disponíveis.
 
 ### 3.1 Geração do Hipercubo Latino
 
@@ -48,14 +72,10 @@ sortear todos os pontos livremente, essa estratégia reduz a concentração de
 amostras em uma mesma região e permite explorar o espaço de entrada com 200
 simulações.
 
-No projeto, o notebook de análise
-[`Teste_Fuzzy.ipynb`](Documentação/dados_simulacao/Teste_Fuzzy.ipynb) registra duas etapas:
-
-1. geração da matriz LHS com os parâmetros de simulação
-   (`temp_setpoint`, `potencia_equip`, `taxa_infiltracao` e
-   `n_ocupantes`);
-2. geração de 200 pares de temperatura e umidade a partir dos limites da simulação-base.
-
+A implementação atual substitui os pares simplificados de temperatura e
+umidade por uma matriz de seis parâmetros. Materiais anteriores de notebook
+devem ser tratados como registros históricos de prototipação e não como a
+fonte única da implementação vigente.
 
 ### 3.2 Fuzzificação
 
@@ -145,23 +165,23 @@ sensor e o atuador escolhidos.
 
 ## 4. Problemas encontrados
 
-1. **Diferença entre as bases:** a matriz LHS de quatro parâmetros representa
-   entradas da simulação de temperatura e umidade apenas.  É necessário documentar claramente se a primeira
-   será usada apenas para gerar cenários ou se suas saídas serão incorporadas
-   ao treinamento/validação. É também notado que no relatório .html recebido pelo grupo 2 que há referencias sobre o consumo gerado pelos ventiladores da sala, mas não há dados prontos para a geração de calor produzida para adicionar a complexidade do algoritmo.
+1. **Bases de cálculo distintas:** a análise offline GSA usa uma fórmula térmica
+   própria em `Projeto/Data/data.py`, enquanto o controlador de produção usa
+   funções fuzzy específicas em `Projeto/src/fuzzy_system/fuzzy.py`. A equivalência
+   entre os dois modelos ainda precisa ser documentada e validada.
 
+2. **Arquivos GSA externos:** o cálculo depende dos arquivos EPW e do CSV
+   `epluszsz.csv`, que não estão disponíveis em todas as cópias do repositório.
+   O número de cenários e o ranking SRC/PCC só podem ser reproduzidos quando
+   essas fontes existem no diretório esperado.
 
-2. **Protótipo ainda não embarcado:** o notebook depende de Python, NumPy,
-   SciPy, Matplotlib e scikit-fuzzy. Essas dependências não devem ser levadas
-   diretamente para o microcontrolador. E caso seja proposto a Programação e processamento desses dados exclusivamente via serviço de outra maquina, deverá tera contato com o grupo 3 sobre.
+3. **Umidade fora da inferência:** a implementação coleta umidade e imprime a
+   média para depuração, mas não usa esse valor nas pertinências ou regras.
+   Combinar temperatura e umidade requer uma nova matriz de regras e validação.
 
-3. **Regras incompletas:** a implementação registrada contém três regras
-   iniciais e não cobre todas as nove combinações entre os três conjuntos de
-   temperatura e os três de umidade, está em processo sobre como interpretaremos as variaveis de temperatura e umidade como complementares, ou distintas uma da outra.
-
-4. **Validação física pendente:** ainda não há, no material atual, identificação
-   definitiva do sensor, da placa, do atuador nem ensaios comparando o comando
-   fuzzy com uma referência de conforto.
+4. **Validação física pendente:** ainda não há ensaio comprovando o conforto,
+   consumo ou atuação física em sala real. O comando deve continuar em fase de
+   testes até que sensor, atuador e limites de segurança sejam validados.
 
 ## 5. O que estamos trabalhando no momento, de ordem prioritária.
 
@@ -179,13 +199,19 @@ sensor e o atuador escolhidos.
 
 ## Conclusão
 
-O projeto já possui uma base de 200 amostras LHS e um protótipo funcional de
-fuzzificação, inferência e defuzzificação por centroide. A próxima etapa não é
-gerar uma nova metodologia, mas consolidar as duas bases, completar as regras e
-validar a equivalência entre o protótipo Python e o algoritmo executado no
-microcontrolador. Com essa validação, a leitura contínua de temperatura e
-umidade poderá ser convertida em um comando de controle simples, interpretável
-e adequado a recursos embarcados.
+O projeto já possui uma análise GSA/LHS, um controlador fuzzy funcional em
+Python, uma API com processamento periódico e integração com InfluxDB e MQTT.
+A próxima etapa é validar o desempenho físico do atuador, revisar a participação
+da umidade e manter coerência entre o modelo usado executando em nuvem e o controlador de
+produção.
+
+## Observação sobre colaboração e desenvolvimento
+
+Durante a evolução e integração das versões do projeto, o GitHub Copilot atuou
+como assistente de IA no desenvolvimento e foi responsável por auxiliar na
+resolução de conflitos de merge. Sua contribuição incluiu preservar alterações
+compatíveis de branches diferentes, corrigir integrações incoerentes e manter
+a documentação alinhada com o código implementado.
 
 ## Execução do controlador
 
@@ -195,20 +221,21 @@ orquestração do processamento está em
 [`Projeto/src/fuzzy_system/controller.py`](Projeto/src/fuzzy_system/controller.py).
 A API e seu processamento periódico estão em
 [`Projeto/src/api/app.py`](Projeto/src/api/app.py), com os adaptadores de
-InfluxDB e MQTT em `Projeto/src/comunicacao/`. A cada 150 s, a API consulta os
-últimos 150 s da medição `sensores`, campo `temp`, no bucket de origem `wsn`,
-filtrando os nós `node` 1 a 6 e a tag `topic=wsn/central/sensores`. Para
-cada nó, usa a temperatura mais recente dentro da janela. Se faltar uma
-temperatura recente, busca a última temperatura armazenada daquele nó. Se
-`VERIFICAR_IDADE_AMOSTRAS` em `Projeto/src/config/settings.py` estiver ativada
-(`True`) e todas as últimas temperaturas encontradas tiverem mais de uma hora,
-o ciclo ignora os dados: não calcula nem grava o centroide e não publica no
-MQTT. A opção fica desativada (`False`) por padrão para facilitar a depuração.
-Com a opção ativada, havendo ao menos uma amostra com até uma hora, o cálculo
-segue usando os nós disponíveis; se nenhum tiver leitura armazenada, também
-não há gravação nem publicação MQTT. O resultado é gravado no bucket `teste`,
-e o campo `centroid_percent` também é gravado no bucket `wsn`, na medição
-`fuzzy_result`.
+InfluxDB e MQTT em `Projeto/src/comunicacao/`. A API inicia um ciclo automático
+a cada 120 segundos e consulta os últimos 300 segundos da medição `sensores`,
+campo `temp`, no bucket de origem `wsn`. A consulta filtra os nós `node` 1 a 6
+e a tag `topic=wsn/central/sensores`.
+
+Para cada nó, a implementação usa a última temperatura válida encontrada
+na janela. Leituras com mais de cinco minutos são ignoradas; o ciclo não
+calcula, grava nem publica nada se não houver pelo menos uma leitura recente.
+Quando alguns nós não têm dados recentes, o cálculo usa a média dos nós
+disponíveis e registra quais nós faltaram.
+
+O resultado é gravado na medição `fuzzy_result` do bucket configurado por
+`INFLUX_OUTPUT_BUCKET`, cujo padrão é `teste`. Quando o bucket de origem e o de
+saída são diferentes, o campo `centroid_percent` também é escrito no bucket
+`INFLUX_SOURCE_BUCKET`, cujo padrão é `wsn`.
 Para depuração, a consulta imprime no terminal as tags, timestamp e temperatura
 de cada registro retornado, além dos valores aceitos para os nós 1 a 6. Também
 consulta o campo `umid` e imprime a média de umidade recente dos nós disponíveis;
@@ -260,46 +287,35 @@ em milissegundos e intensidade de 0 a 100:
 ```
 
 O grupo 3 deve consumir `ts_ms` para validar a idade da amostra; não deve usar
-o horário de escrita no InfluxDB. O timestamp enviado é o da leitura mais
-antiga usada no cálculo, então um fallback antigo não será apresentado como
-uma amostra nova. A resposta da API informa `usou_fallback` e
-`timestamp_dados_ms`. A central deve definir como agir quando essa amostra
-estiver velha.
+o horário de escrita no InfluxDB. O timestamp enviado corresponde à leitura
+mais antiga entre os nós válidos usados no cálculo. A resposta da API também
+retorna `timestamp_dados_ms` e `nos_validos`, permitindo verificar a idade e
+a quantidade de amostras consideradas.
 
-O broker padrão é `172.31.4.252:1883`, com usuário `adm_mqtt`. Esses valores
-podem ser substituídos por `MQTT_HOST`, `MQTT_PORT` e `MQTT_USER`. Configure a
-senha pela variável `MQTT_PASS` no ambiente de execução; não grave a senha no
-código nem em arquivos versionados. O tópico pode ser alterado por
-`MQTT_COMMAND_TOPIC`. A publicação usa QoS 1, sem retenção.
+O endereço do broker é definido por `MQTT_HOST`, por padrão no ambiente atual
+do projeto. Porta, usuário e tópico podem ser substituídos por `MQTT_PORT`,
+`MQTT_USER` e `MQTT_COMMAND_TOPIC`. Configure a senha pela variável `MQTT_PASS`
+no ambiente de execução; não grave a senha no código nem em arquivos
+versionados. A publicação usa QoS 1, sem retenção.
 
 Se a publicação falhar, o endpoint de processamento recente responde com erro
 HTTP 502, sem indicar que o comando foi entregue; a medição já gravada no
 InfluxDB permanece. O ciclo periódico registra a falha e tenta novamente no
 ciclo seguinte.
 
-As regras fuzzy usam somente temperatura. A umidade é consultada para depuração,
-mas ainda não participa delas. No processamento automático, entre 13h e 17h59
-no horário de Quixeramobim (UTC−3), o sistema soma 10 pontos percentuais ao
-centroide calculado, com limite de 100%. O ajuste usa o horário do ciclo atual,
-não o timestamp da leitura, e não altera o endpoint manual
-`/fuzzy/calcular`. Configure outro valor não negativo pela variável
-`AFTERNOON_COOLING_BOOST_PERCENT_POINTS` no `.env`; o padrão é `10`. Use `0`
+As regras fuzzy usam somente temperatura. A umidade é consultada para
+depuração, mas ainda não participa delas. No processamento automático.
+Como também não foi aprofundado as regras sobre a presença de pessoas dentro do compartimento de forma precisa,
+ foi feito de contra-media a analise e aplicação dos horários de maior concentração de indivíuos, sendo esses horários entre
+13h e 17h59 no horário de Quixeramobim (UTC−3). O sistema pode incrementar pontos de forma linear percentuais ao centroide calculado, com limite de 100%. O ajuste usa o horário do ciclo atual, não o timestamp da leitura, e não altera o endpoint manual
+`/fuzzy/calcular`. Configure outro valor não negativo pela variável `AFTERNOON_COOLING_BOOST_PERCENT_POINTS` no `.env`; o padrão é `10`. Use `0`
 para desativar o reforço.
 
 ### Executar a API com Docker
 
 O container executa somente a API; o InfluxDB e o broker MQTT devem estar
-acessíveis pela rede a partir do host Docker. Na raiz do repositório, copie o
-arquivo de exemplo e configure as URLs, os tokens e as senhas:
-
-```bash
-cp .env.example .env
-```
-
-Edite `.env` com os endereços alcançáveis **a partir do host/container**.
-Não use `127.0.0.1` para um InfluxDB ou broker que esteja fora do container.
-O endereço privado `172.31.x.x` só funciona quando o host Docker tem rota para
-a rede correspondente. Não versione nem compartilhe o arquivo `.env`.
+acessíveis pela rede a partir do host Docker. Na raiz do repositório, crie o
+arquivo `.env` com as URLs, o token e as credenciais necessárias.
 
 Construa e inicie a API em segundo plano:
 
@@ -307,8 +323,7 @@ Construa e inicie a API em segundo plano:
 docker compose up --build -d
 ```
 
-Por padrão, a documentação da API ficará em
-`http://localhost:8001/docs`. Para consultar o estado do container e os logs:
+Para consultar o estado do container e os logs:
 
 ```bash
 docker compose ps

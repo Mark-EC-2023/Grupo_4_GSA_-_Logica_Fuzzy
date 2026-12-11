@@ -40,7 +40,7 @@ INFLUX_SENSOR_TOPIC = os.getenv(
 JANELA_CONSULTA_SEGUNDOS = 300
 INTERVALO_SEGUNDOS = 120
 AFTERNOON_COOLING_BOOST_PERCENT_POINTS = float(
-    os.getenv("AFTERNOON_COOLING_BOOST_PERCENT_POINTS", "1") # uusar caso precisar compensar resfriamento em horario de alta temperatura externa e muita ocupação
+    os.getenv("AFTERNOON_COOLING_BOOST_PERCENT_POINTS", "10") # uusar caso precisar compensar resfriamento em horario de alta temperatura externa e muita ocupação
 )
 if (
     not isfinite(AFTERNOON_COOLING_BOOST_PERCENT_POINTS)
